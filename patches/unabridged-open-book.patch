@@ -95,7 +95,7 @@ index e0462d2..fbd75d2 100644
      #[zbus(signal)]
      async fn seeked(emitter: &SignalEmitter<'_>, position: i64) -> zbus::Result<()>;
 diff --git a/crates/app/src/media/mod.rs b/crates/app/src/media/mod.rs
-index aebdbab..a7308be 100644
+index aebdbab..e644355 100644
 --- a/crates/app/src/media/mod.rs
 +++ b/crates/app/src/media/mod.rs
 @@ -149,6 +149,17 @@ pub(crate) fn send(command: Command) {
@@ -129,7 +129,7 @@ index aebdbab..a7308be 100644
  /// What was last sent to the system, and when.
  #[derive(Default)]
  pub(crate) struct Published {
-@@ -254,6 +271,22 @@ impl Shell {
+@@ -254,6 +271,23 @@ impl Shell {
          for command in take_commands() {
              self.run_media_command(command, cx);
          }
@@ -146,7 +146,8 @@ index aebdbab..a7308be 100644
 +        let Some(item) = library.items.iter().find(|i| i.asin.as_str() == asin) else {
 +            return;
 +        };
-+        let (key, title) = (library.account_key.clone(), item.title.clone());
++        let key = library.account_key.clone();
++        let title = item.title.clone().unwrap_or_else(|| "Untitled".into());
 +        let asin = item.asin.clone();
 +        self.start_player(key, asin, title, cx);
      }

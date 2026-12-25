@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts our Unabridged with the AAC decoder SteamOS doesn't ship.
+root="$(dirname "$(dirname "$(readlink -f "$0")")")"
+export GST_PLUGIN_PATH_1_0="$root/lib/gstreamer-1.0"
+exec "$root/bin/unabridged" "$@"
