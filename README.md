@@ -6,7 +6,7 @@ volume separate from the game's, and a sleep timer.
 
 When a game starts it asks whether to play a book, listing unfinished ones by least time left,
 then unstarted ones. Starting a chosen book needs Unabridged built with
-`patches/unabridged-open-book.patch` (against v0.4.1 main); the rest works with the stock app.
+`patches/unabridged-open-book.patch` (against commit b2aa3a0, built by `patches/build.sh`); the rest works with the stock app.
 
 It holds no Audible login and makes no network requests. It talks to Unabridged over MPRIS
 (`busctl`) and sets its volume with `pactl`. The volume slider shows only while a book plays.

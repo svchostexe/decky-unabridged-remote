@@ -1,3 +1,16 @@
+diff --git a/crates/app/Cargo.toml b/crates/app/Cargo.toml
+index 23209ff..e9f4a4b 100644
+--- a/crates/app/Cargo.toml
++++ b/crates/app/Cargo.toml
+@@ -41,7 +41,7 @@ resvg = { version = "0.46", default-features = false, features = ["text", "syste
+ [target.'cfg(target_os = "linux")'.dependencies]
+ gstreamer = "0.24"
+ gstreamer-base = "0.24"
+-whisper-rs = { version = "0.16", features = ["vulkan"] }
++whisper-rs = "0.16"
+ x11rb = "0.13"
+ zbus = "5"
+ 
 diff --git a/crates/app/src/media/linux.rs b/crates/app/src/media/linux.rs
 index e0462d2..fbd75d2 100644
 --- a/crates/app/src/media/linux.rs
