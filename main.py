@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import pathlib
+import subprocess
 import time
 
 try:
@@ -176,6 +177,7 @@ def display_env():
 
 
 class Plugin:
+    app = None
     timer = None
     timer_ends = 0.0
 
@@ -237,9 +239,10 @@ class Plugin:
             env = child_env() | display_env()
             env.pop("WAYLAND_DISPLAY", None)
             try:
-                await asyncio.create_subprocess_exec(
-                    str(APP), env=env, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+                # Not asyncio's version, which kills the app when its event loop closes.
+                self.app = subprocess.Popen(
+                    [str(APP)], env=env, start_new_session=True, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError as error:
                 log.warning("Unabridged: %s", error)
                 return "Unabridged couldn't start."
