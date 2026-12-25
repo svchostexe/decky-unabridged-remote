@@ -165,3 +165,22 @@ index 9ef4432..61ba9b4 100644
          shell.restore(cx);
          shell.offer_whats_new(cx);
          // Closing the last window lets go of this view before the app quits.
+diff --git a/crates/app/src/whisper.rs b/crates/app/src/whisper.rs
+index 75e5a0d..f325b2c 100644
+--- a/crates/app/src/whisper.rs
++++ b/crates/app/src/whisper.rs
+@@ -298,13 +298,7 @@ pub fn prepare_environment() {
+     }
+ 
+     #[cfg(target_os = "linux")]
+-    if !GPU_DISABLED.load(Ordering::Relaxed) {
+-        let _guard = GpuCrashGuard::arm();
+-        let devices = whisper_rs::vulkan::list_devices();
+-        if devices.is_empty() {
+-            GPU_DISABLED.store(true, Ordering::Relaxed);
+-        }
+-    }
++    GPU_DISABLED.store(true, Ordering::Relaxed); // built without Vulkan
+ }
+ 
+ /// Whisper's abort callback: stop when the app is quitting, when nobody wants
