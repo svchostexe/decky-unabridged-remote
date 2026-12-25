@@ -29,6 +29,12 @@ DATA = HOME / ".local/share/Better Audible"  # Unabridged's own folder name
 COVERS = HOME / ".cache/Better Audible/Covers"
 SETTINGS = pathlib.Path(decky.DECKY_PLUGIN_SETTINGS_DIR if decky else "/tmp/unabridged-remote") / "settings.json"
 START_SECONDS = 20
+MIX_SECONDS = 5
+
+
+def rewind_for(away):
+    """Seconds to go back after `away` seconds without the book."""
+    return 0 if away < 10 else 10 if away < 3600 else 30
 
 
 def child_env():
@@ -205,15 +211,63 @@ def display_env():
     return {}
 
 
+def settings():
+    saved = read_json(SETTINGS)
+    return saved if isinstance(saved, dict) else {}
+
+
+def save_settings(**changes):
+    SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    fresh = SETTINGS.with_suffix(".new")
+    fresh.write_text(json.dumps(settings() | changes))
+    fresh.replace(SETTINGS)
+
+
+def game_settings(game):
+    return (settings().get("games") or {}).get(game) or {}
+
+
+def save_game(game, **changes):
+    games = settings().get("games") or {}
+    games[game] = (games.get(game) or {}) | changes
+    save_settings(games=games)
+
+
 class Plugin:
     app = None
+    heard = None  # (asin, when it was last seen playing)
+    rewinder = None
+    game = ""
+    mixer = None
+    with_book = False  # a book has played during this game
+    mixed = frozenset()  # streams whose saved volume has been set
     timer = None
     timer_ends = 0.0
 
     async def _unload(self):
         self._cancel_timer()
+        self._note_stopped()
+        for task in (self.mixer, self.rewinder):
+            if task:
+                task.cancel()
 
     async def get_state(self):
+        state = await self._read_state()
+        playing = state.get("asin") if state.get("playing") else None
+        if self.heard and self.heard[0] != playing:
+            self._note_stopped()
+        if playing:
+            self.heard = (playing, time.time())
+            self.with_book = True
+        return state
+
+    def _note_stopped(self):
+        if self.heard:
+            asin, at = self.heard
+            self.heard = None
+            save_settings(last={"asin": asin, "at": at})
+
+    async def _read_state(self):
         if self.app:
             self.app.poll()  # reap it once closed
         name, streams = await asyncio.gather(find_player(), find_streams())
@@ -250,23 +304,72 @@ class Plugin:
     async def get_prompt(self):
         """What the launch prompt needs. Not ready means let the game start."""
         books = await asyncio.to_thread(unfinished_books)
-        enabled = (read_json(SETTINGS) or {}).get("ask_on_launch", True)
         state = await self.get_state()
+        saved = settings()
+        enabled = saved.get("ask_on_launch", True)
+        last = (saved.get("last") or {}).get("asin")
         return {
             "enabled": enabled,
             "ready": bool(enabled and books and APP.exists() and not state.get("playing")),
             "books": books,
+            "last": last if any(book["asin"] == last for book in books) else "",
+            "quiet": [game for game, own in (saved.get("games") or {}).items() if own.get("ask") is False],
         }
 
     async def set_ask_on_launch(self, enabled):
-        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS.write_text(json.dumps({"ask_on_launch": bool(enabled)}))
+        save_settings(ask_on_launch=bool(enabled))
         return True
+
+    async def set_ask_for_game(self, game, ask):
+        save_game(str(game), ask=bool(ask))
+        return True
+
+    async def set_game(self, game):
+        """The app id of the game being played, or "" for none."""
+        game = str(game or "")
+        if game != self.game:
+            self.game, self.with_book, self.mixed = game, False, frozenset()
+        if self.game and (self.mixer is None or self.mixer.done()):
+            self.mixer = asyncio.create_task(self._keep_mix())
+        return True
+
+    async def _keep_mix(self):
+        """Give each new stream of the game, and the book, its saved volume."""
+        while self.game:
+            try:
+                await self._apply_mix()
+            except Exception:
+                log.exception("Could not set the saved volumes")
+            await asyncio.sleep(MIX_SECONDS)
+
+    async def _apply_mix(self):
+        game = self.game
+        mix = game_settings(game).get("mix")
+        if not mix:
+            return
+        if not self.with_book:
+            await self.get_state()
+        # SteamOS remembers a game's volume, so without a book it goes back up.
+        want = {kind: mix.get(kind) for kind in ("book", "game")} if self.with_book else {
+            "game": mix.get("solo", 100) if "game" in mix else None}
+        for kind, streams in (await find_streams()).items():
+            for index, _ in streams:
+                key = (self.with_book, index)
+                if want.get(kind) is None or key in self.mixed or game != self.game:
+                    continue
+                if await run("pactl", "set-sink-input-volume", str(index), f"{want[kind]}%") is not None:
+                    self.mixed |= {key}
 
     async def play_book(self, asin):
         """Start a book, opening Unabridged first if needed. Returns "" or what went wrong."""
         if not str(asin).isalnum():
             return "That book can't be opened."
+        state = await self.get_state()
+        if state.get("asin") == asin:
+            return "" if state["playing"] or await self.control("play") else "Unabridged didn't respond."
+        last = settings().get("last") or {}
+        back = rewind_for(time.time() - last.get("at", 0)) if last.get("asin") == asin else 0
+        before = {index for index, _ in (await find_streams())["book"]}
         name = await find_player()
         if not name:
             env = child_env() | display_env()
@@ -290,12 +393,37 @@ class Plugin:
             return "This version of Unabridged can't open a chosen book."
         if await bus("call", name, PATH, PLAYER, "OpenUri", "s", f"{SCHEME}:{asin}") is None:
             return "Unabridged didn't respond."
+        if self.rewinder:
+            self.rewinder.cancel()
+        self.rewinder = asyncio.create_task(self._rewind_once_playing(asin, back, before)) if back else None
         return ""
+
+    async def _rewind_once_playing(self, asin, back, before):
+        # A seek is lost until the book has a sound stream of its own.
+        ends = time.monotonic() + 60
+        while time.monotonic() < ends:
+            state = await self.get_state()
+            streams = {index for index, _ in (await find_streams())["book"]}
+            if state.get("asin") == asin and state.get("playing") and streams - before:
+                await self.skip(-back)
+                return
+            await asyncio.sleep(0.5)
 
     async def control(self, action):
         if action not in ACTIONS:
             return False
-        return await self._call(ACTIONS[action])
+        state = await self.get_state()
+        if action == "toggle":
+            action = "pause" if state.get("playing") else "play"
+        if action == "play" and state["available"] and not state["playing"]:
+            last = settings().get("last") or {}
+            back = rewind_for(time.time() - last.get("at", 0)) if last.get("asin") == state["asin"] else 0
+            if back:
+                await self.skip(-back)
+        done = await self._call(ACTIONS[action])
+        if done and action == "pause":
+            self._note_stopped()
+        return done
 
     async def skip(self, seconds):
         seconds = max(-600, min(600, int(seconds)))
@@ -321,6 +449,10 @@ class Plugin:
             return False
         level = max(0, min(100, int(percent)))
         done = [await run("pactl", "set-sink-input-volume", str(index), f"{level}%") for index, _ in streams]
+        if self.game and None not in done:
+            # The game's volume is kept apart for playing with and without a book.
+            key = "solo" if kind == "game" and not self.with_book else kind
+            save_game(self.game, mix=(game_settings(self.game).get("mix") or {}) | {key: level})
         return None not in done
 
     async def set_timer(self, minutes):
@@ -342,7 +474,7 @@ class Plugin:
         while (left := self.timer_ends - time.time()) > 0:
             await asyncio.sleep(min(left, 5))
         self.timer_ends = 0.0
-        if not await self._call("Pause"):
+        if not await self.control("pause"):
             log.warning("Sleep timer ended but Unabridged could not be paused")
 
     def _cancel_timer(self):

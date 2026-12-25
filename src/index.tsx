@@ -3,7 +3,7 @@ import {
   ButtonItem, DialogButton, Dropdown, Field, Focusable, PanelSection, PanelSectionRow, SliderField, staticClasses, ToggleField,
 } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { installLaunchPrompt, setAskOnLaunch, getPrompt } from "./launch";
+import { currentGame, installLaunchPrompt, setAskForGame, setAskOnLaunch, getPrompt } from "./launch";
 import { Cover } from "./cover";
 import { FaBookOpen, FaPause, FaPlay, FaRedo, FaStepBackward, FaStepForward, FaUndo } from "react-icons/fa";
 
@@ -44,6 +44,7 @@ function Content() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
   const [ask, setAsk] = useState(true);
+  const [quiet, setQuiet] = useState<string[]>([]);
   // A slider being dragged keeps its own value until the change is sent.
   const [draft, setDraft] = useState<{ position?: number; volume?: number; gameVolume?: number }>({});
   const pending = useRef<Record<string, number>>({});
@@ -61,7 +62,7 @@ function Content() {
   useEffect(() => {
     alive.current = true;
     refresh();
-    getPrompt().then((p) => alive.current && setAsk(p.enabled)).catch(() => {});
+    getPrompt().then((p) => { if (alive.current) { setAsk(p.enabled); setQuiet(p.quiet); } }).catch(() => {});
     const poll = window.setInterval(refresh, 2000);
     return () => {
       alive.current = false;
@@ -113,13 +114,27 @@ function Content() {
     </PanelSectionRow>
   );
 
+  const game = currentGame();
   const askToggle = (
+    <>
     <PanelSectionRow>
       <ToggleField
         label="Ask when a game starts" checked={ask}
         onChange={(on) => { setAsk(on); act(setAskOnLaunch(on)); }}
       />
     </PanelSectionRow>
+    {game && ask && (
+      <PanelSectionRow>
+        <ToggleField
+          label={`Ask for ${game.name}`} checked={!quiet.includes(game.id)}
+          onChange={(on) => {
+            setQuiet((q) => (on ? q.filter((id) => id !== game.id) : [...q, game.id]));
+            act(setAskForGame(game.id, on));
+          }}
+        />
+      </PanelSectionRow>
+    )}
+    </>
   );
 
   if (!state.available)

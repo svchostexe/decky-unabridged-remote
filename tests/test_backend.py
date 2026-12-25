@@ -14,7 +14,18 @@ sys.path.insert(0, os.path.dirname(HERE))
 import main
 
 
-class WithPlayer(unittest.IsolatedAsyncioTestCase):
+class Isolated(unittest.IsolatedAsyncioTestCase):
+    """Keeps settings in a throwaway folder."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patch = mock.patch.object(main, "SETTINGS", pathlib.Path(folder.name) / "s" / "settings.json")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class WithPlayer(Isolated):
     async def asyncSetUp(self):
         self.process = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_player.py")])
         self.plugin = main.Plugin()
@@ -76,7 +87,97 @@ class WithPlayer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.plugin.get_state())["playing"])
 
 
-class WithoutPlayer(unittest.IsolatedAsyncioTestCase):
+    async def test_rewinds_after_a_break(self):
+        await self.plugin.get_state()
+        await self.plugin.control("pause")
+        self.assertEqual(main.settings()["last"]["asin"], "1")
+        await self.plugin.control("play")  # straight back: no rewind
+        self.assertEqual((await self.plugin.get_state())["position"], 100)
+        for away, expected in ((60, 90), (7200, 60)):
+            await self.plugin.control("pause")
+            main.save_settings(last={"asin": "1", "at": main.time.time() - away})
+            await self.plugin.control("toggle")
+            state = await self.plugin.get_state()
+            self.assertEqual((state["playing"], state["position"]), (True, expected))
+
+    async def test_no_rewind_for_another_book(self):
+        await self.plugin.get_state()
+        await self.plugin.control("pause")
+        main.save_settings(last={"asin": "2", "at": 0})
+        await self.plugin.control("play")
+        self.assertEqual((await self.plugin.get_state())["position"], 100)
+
+    async def test_picking_the_loaded_book_resumes_it(self):
+        await self.plugin.get_state()
+        await self.plugin.control("pause")
+        self.assertEqual(await self.plugin.play_book("1"), "")
+        state = await self.plugin.get_state()
+        self.assertEqual((state["playing"], state["chapter"]), (True, "Chapter 3: Größe"))
+
+    async def test_a_fresh_book_rewinds_once_it_has_sound(self):
+        sound = {"book": [(1, 100)], "game": []}
+
+        async def streams():
+            return sound
+
+        with mock.patch.object(main, "find_streams", streams):
+            task = asyncio.create_task(self.plugin._rewind_once_playing("1", 30, {1}))
+            await asyncio.sleep(1.2)
+            self.assertEqual((await self.plugin.get_state())["position"], 100)
+            sound["book"] = [(2, 100)]
+            await asyncio.wait_for(task, 5)
+        self.assertEqual((await self.plugin.get_state())["position"], 70)
+
+
+class WithoutPlayer(Isolated):
+    async def test_settings_are_kept_together(self):
+        plugin = main.Plugin()
+        await plugin.set_ask_for_game("620", False)
+        await plugin.set_ask_for_game("400", False)
+        await plugin.set_ask_for_game("400", True)
+        await plugin.set_ask_on_launch(False)
+        prompt = await plugin.get_prompt()
+        self.assertEqual((prompt["quiet"], prompt["enabled"], prompt["last"]), (["620"], False, ""))
+
+    async def test_volume_mix_per_game(self):
+        plugin, sets = main.Plugin(), []
+        sound = {"book": [(9, 100)], "game": [(4, 100)]}
+
+        async def streams():
+            return sound
+
+        async def fake(*command):
+            sets.append(command[2:])
+            return ""
+
+        with mock.patch.object(main, "find_streams", streams), mock.patch.object(main, "run", fake), \
+                mock.patch.object(plugin, "_keep_mix", mock.AsyncMock()), \
+                mock.patch.object(plugin, "get_state", mock.AsyncMock()):
+            await plugin.set_game("620")
+            plugin.with_book = True
+            await plugin._apply_mix()
+            self.assertEqual(sets, [])  # nothing saved yet
+            await plugin.set_volume(40, "game")
+            await plugin.set_volume(90)
+            await plugin.set_game("")
+            await plugin.set_game("620")
+            plugin.with_book = True
+            sets.clear()
+            await plugin._apply_mix()
+            await plugin._apply_mix()  # each stream once, so sliders win
+            self.assertEqual(sorted(sets), [("4", "40%"), ("9", "90%")])
+            await plugin.set_game("")
+            await plugin.set_game("620")
+            sets.clear()
+            await plugin._apply_mix()  # no book: the game goes back up
+            self.assertEqual(sets, [("4", "100%")])
+            await plugin.set_volume(70, "game")
+            self.assertEqual(main.game_settings("620")["mix"], {"game": 40, "book": 90, "solo": 70})
+            await plugin.set_game("400")
+            sets.clear()
+            await plugin._apply_mix()
+            self.assertEqual(sets, [])
+
     async def test_absent(self):
         plugin = main.Plugin()
         self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None})
