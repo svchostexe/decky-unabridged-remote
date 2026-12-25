@@ -4,7 +4,8 @@ import {
 } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import { installLaunchPrompt, setAskOnLaunch, getPrompt } from "./launch";
-import { FaBookOpen, FaPause, FaPlay, FaRedo, FaUndo } from "react-icons/fa";
+import { Cover } from "./cover";
+import { FaBookOpen, FaPause, FaPlay, FaRedo, FaStepBackward, FaStepForward, FaUndo } from "react-icons/fa";
 
 type State = {
   available: boolean;
@@ -16,12 +17,14 @@ type State = {
   length?: number;
   position?: number;
   track?: string;
+  asin?: string;
   volume?: number | null;
 };
 
 const getState = callable<[], State>("get_state");
 const control = callable<[action: string], boolean>("control");
 const skip = callable<[seconds: number], boolean>("skip");
+const chapter = callable<[which: "restart" | "next"], boolean>("chapter");
 const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
 const setVolume = callable<[percent: number], boolean>("set_volume");
 const setTimer = callable<[minutes: number], number>("set_timer");
@@ -127,7 +130,13 @@ function Content() {
   return (
     <PanelSection title={state.book || "Unabridged"}>
       <PanelSectionRow>
-        <Field label={state.chapter} description={state.author} focusable={false} />
+        <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0" }}>
+          <Cover asin={state.asin ?? ""} size={72} />
+          <div style={{ minWidth: 0 }}>
+            <div>{state.chapter}</div>
+            <div style={{ fontSize: 12, opacity: 0.7 }}>{state.author}</div>
+          </div>
+        </div>
       </PanelSectionRow>
       <PanelSectionRow>
         <Focusable style={{ display: "flex", gap: 8 }} flow-children="horizontal">
@@ -138,6 +147,14 @@ function Content() {
           <DialogButton style={button} onClick={() => act(skip(30))}>30 <FaRedo /></DialogButton>
         </Focusable>
       </PanelSectionRow>
+      {length > 0 && (
+        <PanelSectionRow>
+          <Focusable style={{ display: "flex", gap: 8 }} flow-children="horizontal">
+            <DialogButton style={button} onClick={() => act(chapter("restart"))}><FaStepBackward /> Restart</DialogButton>
+            <DialogButton style={button} onClick={() => act(chapter("next"))}>Next <FaStepForward /></DialogButton>
+          </Focusable>
+        </PanelSectionRow>
+      )}
       {length > 0 && (
         <PanelSectionRow>
           <SliderField

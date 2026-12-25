@@ -1,5 +1,6 @@
 """Decky backend: drives Unabridged over MPRIS, and its volume through pactl."""
 import asyncio
+import base64
 import json
 import os
 import pathlib
@@ -23,6 +24,7 @@ SCHEME = "unabridged"  # OpenUri support comes from patches/unabridged-open-book
 HOME = pathlib.Path(getattr(decky, "DECKY_USER_HOME", "") or pathlib.Path.home()) if decky else pathlib.Path.home()
 APP = HOME / ".local/unabridged-remote.app/bin/unabridged-run"  # our patched build
 DATA = HOME / ".local/share/Better Audible"  # Unabridged's own folder name
+COVERS = HOME / ".cache/Better Audible/Covers"
 SETTINGS = pathlib.Path(decky.DECKY_PLUGIN_SETTINGS_DIR if decky else "/tmp/unabridged-remote") / "settings.json"
 START_SECONDS = 20
 
@@ -160,6 +162,28 @@ def unfinished_books(data=None):
     return sorted(books, key=lambda b: (not b["started"], b["minutesLeft"], b["title"]))
 
 
+def cover(asin, data=None, covers=None):
+    """A book's cover: Unabridged's saved copy, else Audible's public image."""
+    if not str(asin).isalnum():
+        return ""
+    try:
+        image = ((covers or COVERS) / f"{asin}.image").read_bytes()
+        kind = "png" if image.startswith(b"\x89PNG") else "webp" if image[8:12] == b"WEBP" else "jpeg"
+        return f"data:image/{kind};base64,{base64.b64encode(image).decode()}"
+    except OSError:
+        pass
+    accounts = (data or DATA) / "Accounts"
+    try:
+        library = read_json(accounts / (accounts / "last-account").read_text().strip() / "library.json") or {}
+    except OSError:
+        return ""
+    for item in library.get("items", []):
+        if item.get("asin") == asin:
+            url = (item.get("product_images") or {}).get("500", "")
+            return url if url.startswith("https://m.media-amazon.com/") else ""
+    return ""
+
+
 def display_env():
     """The display Steam uses; Decky's own service has none."""
     wanted = ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
@@ -185,6 +209,8 @@ class Plugin:
         self._cancel_timer()
 
     async def get_state(self):
+        if self.app:
+            self.app.poll()  # reap it once closed
         missing = {"available": False, "timer": self._timer_left()}
         name = await find_player()
         if not name:
@@ -210,6 +236,7 @@ class Plugin:
             "length": int(meta.get("mpris:length", 0)) / 1e6,
             "position": int(unwrap(position) or 0) / 1e6,
             "track": meta.get("mpris:trackid", ""),
+            "asin": (str(meta.get("mpris:trackid", "")).split("/book/") + [""])[1].split("/")[0],
             "volume": stream[1] if stream else None,
             "timer": self._timer_left(),
         }
@@ -267,6 +294,17 @@ class Plugin:
     async def skip(self, seconds):
         seconds = max(-600, min(600, int(seconds)))
         return await self._call("Seek", "x", str(seconds * 1_000_000))
+
+    async def chapter(self, which):
+        """Back to the start of this chapter, or on to the next one."""
+        state = await self.get_state()
+        if not state.get("length"):
+            return False
+        seconds = state["length"] - state["position"] + 0.5 if which == "next" else -state["position"]
+        return await self._call("Seek", "x", str(int(seconds * 1e6)))
+
+    async def get_cover(self, asin):
+        return await asyncio.to_thread(cover, asin)
 
     async def seek_to(self, track, seconds):
         return await self._call("SetPosition", "ox", str(track), str(max(0, int(float(seconds) * 1e6))))

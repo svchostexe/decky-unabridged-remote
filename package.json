@@ -1,6 +1,6 @@
 {
   "name": "decky-unabridged-remote",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Quick Access controls for the Unabridged audiobook app.",
   "type": "module",
   "private": true,

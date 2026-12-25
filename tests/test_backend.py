@@ -52,6 +52,13 @@ class WithPlayer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.plugin.get_state())["chapter"], "unabridged:B00ABC")
         self.assertNotEqual(await self.plugin.play_book("B00 --x"), "")
 
+    async def test_chapters(self):
+        self.assertTrue(await self.plugin.chapter("next"))
+        self.assertEqual((await self.plugin.get_state())["position"], 1800.5)
+        self.assertTrue(await self.plugin.chapter("restart"))
+        self.assertEqual((await self.plugin.get_state())["position"], 0)
+        self.assertEqual((await self.plugin.get_state())["asin"], "1")
+
     async def test_no_book_loaded(self):
         await self.plugin.play_book("none")
         self.assertFalse((await self.plugin.get_state())["available"])
@@ -113,6 +120,19 @@ class Books(unittest.TestCase):
             books = main.unfinished_books(data)
         self.assertEqual([(b["asin"], b["minutesLeft"]) for b in books],
                          [("LOCAL", 5), ("SHORT50", 50), ("LONG90", 100), ("NEW", 30)])
+
+    def test_covers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = pathlib.Path(folder)
+            (data / "Accounts" / "k").mkdir(parents=True)
+            (data / "Accounts" / "last-account").write_text("k")
+            url = "https://m.media-amazon.com/images/I/a.jpg"
+            (data / "Accounts" / "k" / "library.json").write_text(json.dumps({"items": [
+                {"asin": "A1", "product_images": {"500": url}},
+                {"asin": "A2", "product_images": {"500": "http://elsewhere/x.jpg"}}]}))
+            self.assertEqual([main.cover(a, data, data) for a in ("A1", "A2", "A3", "../A1")], [url, "", "", ""])
+            (data / "A1.image").write_bytes(b"\x89PNG123")
+            self.assertTrue(main.cover("A1", data, data).startswith("data:image/png;base64,"))
 
     def test_no_library(self):
         self.assertEqual(main.unfinished_books(pathlib.Path("/nonexistent")), [])

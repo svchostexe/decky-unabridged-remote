@@ -1,6 +1,7 @@
 import { callable, toaster } from "@decky/api";
 import { DialogButton, Focusable, ModalRoot, showModal } from "@decky/ui";
 import { useState } from "react";
+import { Cover } from "./cover";
 
 type Book = { asin: string; title: string; author: string; percent: number; minutesLeft: number; started: boolean };
 type Prompt = { enabled: boolean; ready: boolean; books: Book[] };
@@ -55,7 +56,9 @@ function BookPrompt({ books, onDone, closeModal }: { books: Book[]; onDone: (sta
         <DialogButton onClick={skip}>{starting ? "Start the game now" : "No book, just play"}</DialogButton>
         <Focusable style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: "50vh", overflowY: "auto" }}>
           {books.map((book) => (
-            <DialogButton key={book.asin} style={{ textAlign: "left" }} onClick={() => choose(book)}>
+            <DialogButton key={book.asin} style={{ textAlign: "left", display: "flex", alignItems: "center", gap: 12, padding: 8 }} onClick={() => choose(book)}>
+              <Cover asin={book.asin} size={56} />
+              <div style={{ minWidth: 0 }}>
               <div>{book.title}</div>
               <div style={{ fontSize: 12, opacity: 0.7 }}>
                 {starting === book.asin
@@ -63,6 +66,7 @@ function BookPrompt({ books, onDone, closeModal }: { books: Book[]; onDone: (sta
                   : book.started
                     ? `${left(book.minutesLeft)} left · ${book.percent}% · ${book.author}`
                     : `Not started · ${left(book.minutesLeft)} · ${book.author}`}
+              </div>
               </div>
             </DialogButton>
           ))}
