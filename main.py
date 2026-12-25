@@ -20,6 +20,8 @@ PATH = "/org/mpris/MediaPlayer2"
 PLAYER = "org.mpris.MediaPlayer2.Player"
 ACTIONS = {"play": "Play", "pause": "Pause", "toggle": "PlayPause"}
 MAX_TIMER_MINUTES = 180
+# Everything else that plays sound beside a book counts as the game.
+NOT_GAMES = {"steam", "steamwebhelper", "gamescope", "sd_dummy", "speech-dispatcher-dummy", "speech-dispatcher"}
 SCHEME = "unabridged"  # OpenUri support comes from patches/unabridged-open-book.patch
 HOME = pathlib.Path(getattr(decky, "DECKY_USER_HOME", "") or pathlib.Path.home()) if decky else pathlib.Path.home()
 APP = HOME / ".local/unabridged-remote.app/bin/unabridged-run"  # our patched build
@@ -97,20 +99,23 @@ async def find_player():
     return next((n for n in names if n.startswith(BASE_NAME + ".instance")), None)
 
 
-async def find_stream():
-    """(index, percent) of Unabridged's audio stream, which exists only while it plays."""
+async def find_streams():
+    """Streams playing now, as {"book": [(index, percent)], "game": [...]}."""
+    found = {"book": [], "game": []}
     out = await run("pactl", "--format=json", "list", "sink-inputs")
     try:
         streams = json.loads(out) if out else []
     except ValueError:
-        return None
+        return found
     for stream in streams:
         props = stream.get("properties", {})
-        ids = (props.get("application.process.binary", ""), props.get("application.name", ""))
-        if any(os.path.basename(i).lower() == "unabridged" for i in ids):
-            levels = [int(c["value_percent"].rstrip("%")) for c in stream.get("volume", {}).values()]
-            return stream["index"], max(levels, default=100)
-    return None
+        names = {os.path.basename(props.get(key, "")).lower()
+                 for key in ("application.process.binary", "application.name")}
+        levels = [int(c["value_percent"].rstrip("%")) for c in stream.get("volume", {}).values()]
+        kind = "book" if "unabridged" in names else None if names & NOT_GAMES else "game"
+        if kind:
+            found[kind].append((stream["index"], max(levels, default=100)))
+    return found
 
 
 def read_json(path):
@@ -211,14 +216,14 @@ class Plugin:
     async def get_state(self):
         if self.app:
             self.app.poll()  # reap it once closed
-        missing = {"available": False, "timer": self._timer_left()}
-        name = await find_player()
+        name, streams = await asyncio.gather(find_player(), find_streams())
+        volume = {kind: max((level for _, level in found), default=None) for kind, found in streams.items()}
+        missing = {"available": False, "timer": self._timer_left(), "gameVolume": volume["game"]}
         if not name:
             return missing
-        props, position, stream = await asyncio.gather(
+        props, position = await asyncio.gather(
             bus("call", name, PATH, "org.freedesktop.DBus.Properties", "GetAll", "s", PLAYER),
-            bus("get-property", name, PATH, PLAYER, "Position"),
-            find_stream())
+            bus("get-property", name, PATH, PLAYER, "Position"))
         data = unwrap(props)
         if not data:
             return missing
@@ -237,7 +242,8 @@ class Plugin:
             "position": int(unwrap(position) or 0) / 1e6,
             "track": meta.get("mpris:trackid", ""),
             "asin": (str(meta.get("mpris:trackid", "")).split("/book/") + [""])[1].split("/")[0],
-            "volume": stream[1] if stream else None,
+            "volume": volume["book"],
+            "gameVolume": volume["game"],
             "timer": self._timer_left(),
         }
 
@@ -309,12 +315,13 @@ class Plugin:
     async def seek_to(self, track, seconds):
         return await self._call("SetPosition", "ox", str(track), str(max(0, int(float(seconds) * 1e6))))
 
-    async def set_volume(self, percent):
-        stream = await find_stream()
-        if not stream:
+    async def set_volume(self, percent, kind="book"):
+        streams = (await find_streams()).get(kind)
+        if not streams:
             return False
         level = max(0, min(100, int(percent)))
-        return await run("pactl", "set-sink-input-volume", str(stream[0]), f"{level}%") is not None
+        done = [await run("pactl", "set-sink-input-volume", str(index), f"{level}%") for index, _ in streams]
+        return None not in done
 
     async def set_timer(self, minutes):
         self._cancel_timer()

@@ -79,24 +79,29 @@ class WithPlayer(unittest.IsolatedAsyncioTestCase):
 class WithoutPlayer(unittest.IsolatedAsyncioTestCase):
     async def test_absent(self):
         plugin = main.Plugin()
-        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0})
+        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None})
         self.assertFalse(await plugin.control("toggle"))
         self.assertFalse(await plugin.skip(30))
 
-    async def test_only_the_book_volume_changes(self):
-        game = {"index": 4, "properties": {"application.process.binary": "game"}, "volume": {}}
-        book = {"index": 9, "properties": {"application.process.binary": "unabridged"},
-                "volume": {"front-left": {"value_percent": "65%"}, "front-right": {"value_percent": "65%"}}}
+    async def test_book_and_game_volumes_are_separate(self):
+        def stream(index, binary, percent):
+            return {"index": index, "properties": {"application.process.binary": binary},
+                    "volume": {"front-left": {"value_percent": f"{percent}%"}}}
+
+        streams = [stream(4, "wine64-preloader", 100), stream(5, "wine64-preloader", 80),
+                   stream(7, "steamwebhelper", 100), stream(8, "sd_dummy", 100), stream(9, "unabridged", 65)]
         calls = []
 
         async def fake(*command):
             calls.append(command)
-            return json.dumps([game, book])
+            return json.dumps(streams)
 
         with mock.patch.object(main, "run", fake):
-            self.assertEqual(await main.find_stream(), (9, 65))
+            self.assertEqual(await main.find_streams(), {"book": [(9, 65)], "game": [(4, 100), (5, 80)]})
             self.assertTrue(await main.Plugin().set_volume(140))
-        self.assertEqual(calls[-1], ("pactl", "set-sink-input-volume", "9", "100%"))
+            self.assertTrue(await main.Plugin().set_volume(40, "game"))
+        sets = [c[2:] for c in calls if c[1] == "set-sink-input-volume"]
+        self.assertEqual(sets, [("9", "100%"), ("4", "40%"), ("5", "40%")])
 
 
 class Books(unittest.TestCase):

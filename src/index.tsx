@@ -19,6 +19,7 @@ type State = {
   track?: string;
   asin?: string;
   volume?: number | null;
+  gameVolume?: number | null;
 };
 
 const getState = callable<[], State>("get_state");
@@ -26,7 +27,7 @@ const control = callable<[action: string], boolean>("control");
 const skip = callable<[seconds: number], boolean>("skip");
 const chapter = callable<[which: "restart" | "next"], boolean>("chapter");
 const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
-const setVolume = callable<[percent: number], boolean>("set_volume");
+const setVolume = callable<[percent: number, kind: "book" | "game"], boolean>("set_volume");
 const setTimer = callable<[minutes: number], number>("set_timer");
 
 const TIMERS = [0, 15, 30, 45, 60, 90].map((m) => ({ data: m, label: m ? `${m} minutes` : "Off" }));
@@ -44,7 +45,7 @@ function Content() {
   const [error, setError] = useState("");
   const [ask, setAsk] = useState(true);
   // A slider being dragged keeps its own value until the change is sent.
-  const [draft, setDraft] = useState<{ position?: number; volume?: number }>({});
+  const [draft, setDraft] = useState<{ position?: number; volume?: number; gameVolume?: number }>({});
   const pending = useRef<Record<string, number>>({});
   const alive = useRef(true);
 
@@ -78,7 +79,7 @@ function Content() {
     await refresh();
   };
 
-  const slide = (key: "position" | "volume", value: number, send: () => Promise<unknown>) => {
+  const slide = (key: "position" | "volume" | "gameVolume", value: number, send: () => Promise<unknown>) => {
     setDraft((d) => ({ ...d, [key]: value }));
     window.clearTimeout(pending.current[key]);
     pending.current[key] = window.setTimeout(async () => {
@@ -102,6 +103,16 @@ function Content() {
     </PanelSectionRow>
   );
 
+  // Shown without a book too, so a game turned down for one can go back up.
+  const gameVolume = state.gameVolume != null && (
+    <PanelSectionRow>
+      <SliderField
+        label="Game volume" value={draft.gameVolume ?? state.gameVolume} min={0} max={100} step={5} showValue
+        onChange={(v) => slide("gameVolume", v, () => setVolume(v, "game"))}
+      />
+    </PanelSectionRow>
+  );
+
   const askToggle = (
     <PanelSectionRow>
       <ToggleField
@@ -118,6 +129,7 @@ function Content() {
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
         </PanelSectionRow>
+        {gameVolume}
         {state.timer > 0 && timer}
         {askToggle}
       </PanelSection>
@@ -168,10 +180,11 @@ function Content() {
         <PanelSectionRow>
           <SliderField
             label="Book volume" value={draft.volume ?? state.volume} min={0} max={100} step={5} showValue
-            onChange={(v) => slide("volume", v, () => setVolume(v))}
+            onChange={(v) => slide("volume", v, () => setVolume(v, "book"))}
           />
         </PanelSectionRow>
       )}
+      {gameVolume}
       {timer}
       {askToggle}
       {error && <PanelSectionRow>{error}</PanelSectionRow>}
