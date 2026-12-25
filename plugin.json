@@ -1,0 +1,7 @@
+{
+  "name": "Unabridged Remote",
+  "author": "Dave",
+  "flags": [],
+  "api_version": 1,
+  "publish": { "tags": ["audio"], "description": "Quick Access controls for the Unabridged audiobook app.", "image": "" }
+}

@@ -1,0 +1,156 @@
+import { callable, definePlugin } from "@decky/api";
+import {
+  ButtonItem, DialogButton, Dropdown, Field, Focusable, PanelSection, PanelSectionRow, SliderField, staticClasses,
+} from "@decky/ui";
+import { useEffect, useRef, useState } from "react";
+import { FaBookOpen, FaPause, FaPlay, FaRedo, FaUndo } from "react-icons/fa";
+
+type State = {
+  available: boolean;
+  timer: number;
+  playing?: boolean;
+  chapter?: string;
+  book?: string;
+  author?: string;
+  length?: number;
+  position?: number;
+  track?: string;
+  volume?: number | null;
+};
+
+const getState = callable<[], State>("get_state");
+const control = callable<[action: string], boolean>("control");
+const skip = callable<[seconds: number], boolean>("skip");
+const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
+const setVolume = callable<[percent: number], boolean>("set_volume");
+const setTimer = callable<[minutes: number], number>("set_timer");
+
+const TIMERS = [0, 15, 30, 45, 60, 90].map((m) => ({ data: m, label: m ? `${m} minutes` : "Off" }));
+
+const clock = (total: number) => {
+  const s = Math.max(0, Math.floor(total));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+};
+
+function Content() {
+  const [state, setState] = useState<State | null>(null);
+  const [error, setError] = useState("");
+  // A slider being dragged keeps its own value until the change is sent.
+  const [draft, setDraft] = useState<{ position?: number; volume?: number }>({});
+  const pending = useRef<Record<string, number>>({});
+  const alive = useRef(true);
+
+  const refresh = async () => {
+    try {
+      const next = await getState();
+      if (alive.current) setState(next);
+    } catch (e) {
+      if (alive.current) setError(String(e));
+    }
+  };
+
+  useEffect(() => {
+    alive.current = true;
+    refresh();
+    const poll = window.setInterval(refresh, 2000);
+    return () => {
+      alive.current = false;
+      window.clearInterval(poll);
+    };
+  }, []);
+
+  const act = async (what: Promise<unknown>) => {
+    try {
+      const ok = await what;
+      if (alive.current) setError(ok === false ? "Unabridged didn't respond." : "");
+    } catch (e) {
+      if (alive.current) setError(String(e));
+    }
+    await refresh();
+  };
+
+  const slide = (key: "position" | "volume", value: number, send: () => Promise<unknown>) => {
+    setDraft((d) => ({ ...d, [key]: value }));
+    window.clearTimeout(pending.current[key]);
+    pending.current[key] = window.setTimeout(async () => {
+      await act(send());
+      if (alive.current) setDraft((d) => ({ ...d, [key]: undefined }));
+    }, 350);
+  };
+
+  if (!state) return <PanelSection title={error || "Loading…"} />;
+
+  const timer = (
+    <PanelSectionRow>
+      <Field label="Sleep timer" childrenLayout="below">
+        <Dropdown
+          rgOptions={TIMERS}
+          selectedOption={state.timer ? undefined : 0}
+          strDefaultLabel={state.timer ? `Pauses in ${clock(state.timer)}` : "Off"}
+          onChange={(o) => act(setTimer(o.data))}
+        />
+      </Field>
+    </PanelSectionRow>
+  );
+
+  if (!state.available)
+    return (
+      <PanelSection title="No book playing">
+        <PanelSectionRow>Open Unabridged from your library and start a book, then launch your game.</PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
+        </PanelSectionRow>
+        {state.timer > 0 && timer}
+      </PanelSection>
+    );
+
+  const length = Math.floor(state.length ?? 0);
+  const position = Math.min(draft.position ?? Math.floor(state.position ?? 0), length);
+  const button = { minWidth: 0, flex: 1, padding: "10px 0" };
+
+  return (
+    <PanelSection title={state.book || "Unabridged"}>
+      <PanelSectionRow>
+        <Field label={state.chapter} description={state.author} focusable={false} />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <Focusable style={{ display: "flex", gap: 8 }} flow-children="horizontal">
+          <DialogButton style={button} onClick={() => act(skip(-30))}><FaUndo /> 30</DialogButton>
+          <DialogButton style={button} onClick={() => act(control("toggle"))}>
+            {state.playing ? <FaPause /> : <FaPlay />}
+          </DialogButton>
+          <DialogButton style={button} onClick={() => act(skip(30))}>30 <FaRedo /></DialogButton>
+        </Focusable>
+      </PanelSectionRow>
+      {length > 0 && (
+        <PanelSectionRow>
+          <SliderField
+            label="Chapter" description={`${clock(position)} / ${clock(length)}`}
+            value={position} min={0} max={length} step={15}
+            onChange={(v) => slide("position", v, () => seekTo(state.track ?? "", v))}
+          />
+        </PanelSectionRow>
+      )}
+      {state.volume != null && (
+        <PanelSectionRow>
+          <SliderField
+            label="Book volume" value={draft.volume ?? state.volume} min={0} max={100} step={5} showValue
+            onChange={(v) => slide("volume", v, () => setVolume(v))}
+          />
+        </PanelSectionRow>
+      )}
+      {timer}
+      {error && <PanelSectionRow>{error}</PanelSectionRow>}
+    </PanelSection>
+  );
+}
+
+export default definePlugin(() => ({
+  name: "Unabridged Remote",
+  titleView: <div className={staticClasses.Title}>Unabridged Remote</div>,
+  content: <Content />,
+  icon: <FaBookOpen />,
+}));
