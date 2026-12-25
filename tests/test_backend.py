@@ -2,8 +2,10 @@
 import asyncio
 import json
 import os
+import pathlib
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -45,6 +47,15 @@ class WithPlayer(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.plugin.seek_to(state["track"], 600))
         self.assertEqual((await self.plugin.get_state())["position"], 600)
 
+    async def test_plays_a_chosen_book(self):
+        self.assertEqual(await self.plugin.play_book("B00ABC"), "")
+        self.assertEqual((await self.plugin.get_state())["chapter"], "unabridged:B00ABC")
+        self.assertNotEqual(await self.plugin.play_book("B00 --x"), "")
+
+    async def test_no_book_loaded(self):
+        await self.plugin.play_book("none")
+        self.assertFalse((await self.plugin.get_state())["available"])
+
     async def test_sleep_timer_pauses(self):
         await self.plugin.set_timer(0.02)
         await asyncio.sleep(2.5)
@@ -79,6 +90,32 @@ class WithoutPlayer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await main.find_stream(), (9, 65))
             self.assertTrue(await main.Plugin().set_volume(140))
         self.assertEqual(calls[-1], ("pactl", "set-sink-input-volume", "9", "100%"))
+
+
+class Books(unittest.TestCase):
+    def test_closest_to_finished_first(self):
+        def item(asin, minutes, percent=None, **more):
+            return {"asin": asin, "title": asin, "authors": [{"name": "A"}],
+                    "runtime_length_min": minutes, "percent_complete": percent, **more}
+
+        with tempfile.TemporaryDirectory() as folder:
+            data = pathlib.Path(folder)
+            account = data / "Accounts" / "k"
+            (account / "Positions").mkdir(parents=True)
+            (data / "Accounts" / "last-account").write_text("k\n")
+            (account / "library.json").write_text(json.dumps({"items": [
+                item("NEW", 30), item("LONG90", 1000, 90), item("SHORT50", 100, 50),
+                item("DONE", 100, 100, is_finished=True),
+                item("DONE2", 100, 99, listening_status={"is_finished": True}),
+                item("LOCAL", 100, 10), item("NOLENGTH", None, 5)]}))
+            # 95 of 100 minutes heard here, which Audible doesn't know yet.
+            (account / "Positions" / "LOCAL.json").write_text('{"millis": 5700000, "pending": true}')
+            books = main.unfinished_books(data)
+        self.assertEqual([(b["asin"], b["minutesLeft"]) for b in books],
+                         [("LOCAL", 5), ("SHORT50", 50), ("LONG90", 100), ("NEW", 30)])
+
+    def test_no_library(self):
+        self.assertEqual(main.unfinished_books(pathlib.Path("/nonexistent")), [])
 
 
 if __name__ == "__main__":

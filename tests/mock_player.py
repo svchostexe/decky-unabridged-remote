@@ -9,16 +9,17 @@ TRACK = "/app/unabridged/book/1"
 
 
 class Player(dbus.service.Object):
-    playing, position = True, 100_000_000
+    playing, position, title = True, 100_000_000, "Chapter 3: Größe"
 
     def properties(self):
         return dbus.Dictionary({
-            "PlaybackStatus": "Playing" if self.playing else "Paused",
+            "PlaybackStatus": "Stopped" if not self.title else "Playing" if self.playing else "Paused",
             "Position": dbus.Int64(self.position),
+            "SupportedUriSchemes": dbus.Array(["unabridged"], signature="s"),
             "Metadata": dbus.Dictionary({
                 "mpris:trackid": dbus.ObjectPath(TRACK),
                 "mpris:length": dbus.Int64(1_800_000_000),
-                "xesam:title": "Chapter 3: Größe",
+                "xesam:title": self.title,
                 "xesam:album": "The Goal",
                 "xesam:albumArtist": dbus.Array(["Eliyahu Goldratt"], signature="s"),
             }, signature="sv"),
@@ -47,6 +48,10 @@ class Player(dbus.service.Object):
     @dbus.service.method(PLAYER, in_signature="x")
     def Seek(self, offset):
         self.position = max(0, self.position + int(offset))
+
+    @dbus.service.method(PLAYER, in_signature="s")
+    def OpenUri(self, uri):
+        self.title, self.playing = str(uri).removeprefix("unabridged:none"), True
 
     @dbus.service.method(PLAYER, in_signature="ox")
     def SetPosition(self, track, position):

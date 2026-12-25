@@ -1,8 +1,9 @@
 import { callable, definePlugin } from "@decky/api";
 import {
-  ButtonItem, DialogButton, Dropdown, Field, Focusable, PanelSection, PanelSectionRow, SliderField, staticClasses,
+  ButtonItem, DialogButton, Dropdown, Field, Focusable, PanelSection, PanelSectionRow, SliderField, staticClasses, ToggleField,
 } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
+import { installLaunchPrompt, setAskOnLaunch, getPrompt } from "./launch";
 import { FaBookOpen, FaPause, FaPlay, FaRedo, FaUndo } from "react-icons/fa";
 
 type State = {
@@ -38,6 +39,7 @@ const clock = (total: number) => {
 function Content() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
+  const [ask, setAsk] = useState(true);
   // A slider being dragged keeps its own value until the change is sent.
   const [draft, setDraft] = useState<{ position?: number; volume?: number }>({});
   const pending = useRef<Record<string, number>>({});
@@ -55,6 +57,7 @@ function Content() {
   useEffect(() => {
     alive.current = true;
     refresh();
+    getPrompt().then((p) => alive.current && setAsk(p.enabled)).catch(() => {});
     const poll = window.setInterval(refresh, 2000);
     return () => {
       alive.current = false;
@@ -96,6 +99,15 @@ function Content() {
     </PanelSectionRow>
   );
 
+  const askToggle = (
+    <PanelSectionRow>
+      <ToggleField
+        label="Ask when a game starts" checked={ask}
+        onChange={(on) => { setAsk(on); act(setAskOnLaunch(on)); }}
+      />
+    </PanelSectionRow>
+  );
+
   if (!state.available)
     return (
       <PanelSection title="No book playing">
@@ -104,6 +116,7 @@ function Content() {
           <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
         </PanelSectionRow>
         {state.timer > 0 && timer}
+        {askToggle}
       </PanelSection>
     );
 
@@ -143,12 +156,14 @@ function Content() {
         </PanelSectionRow>
       )}
       {timer}
+      {askToggle}
       {error && <PanelSectionRow>{error}</PanelSectionRow>}
     </PanelSection>
   );
 }
 
 export default definePlugin(() => ({
+  onDismount: installLaunchPrompt(),
   name: "Unabridged Remote",
   titleView: <div className={staticClasses.Title}>Unabridged Remote</div>,
   content: <Content />,
