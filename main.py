@@ -30,6 +30,7 @@ COVERS = HOME / ".cache/Better Audible/Covers"
 SETTINGS = pathlib.Path(decky.DECKY_PLUGIN_SETTINGS_DIR if decky else "/tmp/unabridged-remote") / "settings.json"
 START_SECONDS = 20
 MIX_SECONDS = 5
+SIDE_SECONDS = 5
 
 
 def rewind_for(away):
@@ -105,23 +106,56 @@ async def find_player():
     return next((n for n in names if n.startswith(BASE_NAME + ".instance")), None)
 
 
+async def list_audio(what):
+    out = await run("pactl", "--format=json", "list", what)
+    try:
+        return json.loads(out) if out else []
+    except ValueError:
+        return []
+
+
+def kind_of(stream):
+    props = stream.get("properties", {})
+    names = {os.path.basename(props.get(key, "")).lower()
+             for key in ("application.process.binary", "application.name")}
+    return "book" if "unabridged" in names else None if names & NOT_GAMES else "game"
+
+
+def levels_of(stream):
+    return {side: int(c["value_percent"].rstrip("%")) for side, c in stream.get("volume", {}).items()}
+
+
 async def find_streams():
     """Streams playing now, as {"book": [(index, percent)], "game": [...]}."""
     found = {"book": [], "game": []}
-    out = await run("pactl", "--format=json", "list", "sink-inputs")
-    try:
-        streams = json.loads(out) if out else []
-    except ValueError:
-        return found
-    for stream in streams:
-        props = stream.get("properties", {})
-        names = {os.path.basename(props.get(key, "")).lower()
-                 for key in ("application.process.binary", "application.name")}
-        levels = [int(c["value_percent"].rstrip("%")) for c in stream.get("volume", {}).values()]
-        kind = "book" if "unabridged" in names else None if names & NOT_GAMES else "game"
+    for stream in await list_audio("sink-inputs"):
+        kind = kind_of(stream)
         if kind:
-            found[kind].append((stream["index"], max(levels, default=100)))
+            found[kind].append((stream["index"], max(levels_of(stream).values(), default=100)))
     return found
+
+
+async def listen(changed):
+    """Set `changed` whenever a stream starts, moves or changes volume."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "pactl", "subscribe", env=child_env(), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    except OSError as error:
+        log.warning("pactl: %s", error)
+        return
+    try:
+        while line := await process.stdout.readline():
+            if b"on sink-input " in line and b"'remove'" not in line:
+                changed.set()
+    finally:
+        if process.returncode is None:
+            process.kill()
+
+
+async def speaker_sinks():
+    """Outputs that are built-in speakers, not headphones, Bluetooth or a TV."""
+    return {sink["index"] for sink in await list_audio("sinks") if "speaker" in str(sink.get("active_port")).lower()}
 
 
 def read_json(path):
@@ -243,11 +277,23 @@ class Plugin:
     mixed = frozenset()  # streams whose saved volume has been set
     timer = None
     timer_ends = 0.0
+    sider = None
+    one_sided = frozenset()  # book streams with the right side off
+
+    def __init__(self):
+        self.levels = asyncio.Lock()
+
+    async def _main(self):
+        self._watch_side()
+
+    async def _uninstall(self):
+        # SteamOS remembers the book's levels, so don't leave it on one side.
+        await self._apply_side(False)
 
     async def _unload(self):
         self._cancel_timer()
         self._note_stopped()
-        for task in (self.mixer, self.rewinder):
+        for task in (self.mixer, self.rewinder, self.sider):
             if task:
                 task.cancel()
 
@@ -272,7 +318,8 @@ class Plugin:
             self.app.poll()  # reap it once closed
         name, streams = await asyncio.gather(find_player(), find_streams())
         volume = {kind: max((level for _, level in found), default=None) for kind, found in streams.items()}
-        missing = {"available": False, "timer": self._timer_left(), "gameVolume": volume["game"]}
+        missing = {"available": False, "timer": self._timer_left(), "gameVolume": volume["game"],
+                   "leftOnly": self._left_only()}
         if not name:
             return missing
         props, position = await asyncio.gather(
@@ -298,6 +345,7 @@ class Plugin:
             "asin": (str(meta.get("mpris:trackid", "")).split("/book/") + [""])[1].split("/")[0],
             "volume": volume["book"],
             "gameVolume": volume["game"],
+            "leftOnly": self._left_only(),
             "timer": self._timer_left(),
         }
 
@@ -357,7 +405,7 @@ class Plugin:
                 key = (self.with_book, index)
                 if want.get(kind) is None or key in self.mixed or game != self.game:
                     continue
-                if await run("pactl", "set-sink-input-volume", str(index), f"{want[kind]}%") is not None:
+                if await self._set_level(index, want[kind]):
                     self.mixed |= {key}
 
     async def play_book(self, asin):
@@ -448,12 +496,68 @@ class Plugin:
         if not streams:
             return False
         level = max(0, min(100, int(percent)))
-        done = [await run("pactl", "set-sink-input-volume", str(index), f"{level}%") for index, _ in streams]
-        if self.game and None not in done:
+        done = [await self._set_level(index, level) for index, _ in streams]
+        if self.game and all(done):
             # The game's volume is kept apart for playing with and without a book.
             key = "solo" if kind == "game" and not self.with_book else kind
             save_game(self.game, mix=(game_settings(self.game).get("mix") or {}) | {key: level})
-        return None not in done
+        return all(done)
+
+    async def _set_level(self, index, level):
+        async with self.levels:
+            sides = [f"{level}%", "0%"] if index in self.one_sided else [f"{level}%"]
+            return await run("pactl", "set-sink-input-volume", str(index), *sides) is not None
+
+    def _left_only(self):
+        return bool(settings().get("left_only"))
+
+    async def set_left_only(self, enabled):
+        save_settings(left_only=bool(enabled))
+        self._watch_side()
+        return await self._apply_side(bool(enabled))
+
+    def _watch_side(self):
+        if self._left_only() and (self.sider is None or self.sider.done()):
+            self.sider = asyncio.create_task(self._keep_side())
+
+    async def _keep_side(self):
+        """Follow new book streams, and headphones coming and going."""
+        changed = asyncio.Event()
+        listener = None
+        try:
+            while self._left_only():
+                if listener is None or listener.done():
+                    listener = asyncio.create_task(listen(changed))
+                changed.clear()
+                try:
+                    await self._apply_side(True)
+                except Exception:
+                    log.exception("Could not set the book's side")
+                try:
+                    # Checked now and then too, in case an event was missed.
+                    await asyncio.wait_for(changed.wait(), SIDE_SECONDS)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            if listener:
+                listener.cancel()
+
+    async def _apply_side(self, left_only):
+        """Turn the book's right side off on the speakers, and back on elsewhere."""
+        async with self.levels:
+            books = {stream["index"]: stream for stream in await list_audio("sink-inputs")
+                     if kind_of(stream) == "book" and list(levels_of(stream)) == ["front-left", "front-right"]}
+            speakers = await speaker_sinks() if books and left_only else set()
+            self.one_sided = frozenset(index for index, stream in books.items() if stream.get("sink") in speakers)
+            done = True
+            for index, stream in books.items():
+                left, right = levels_of(stream).values()
+                level = max(left, right)
+                want = (level, 0 if index in self.one_sided else level)
+                if (left, right) != want:
+                    sides = [f"{side}%" for side in want]
+                    done = await run("pactl", "set-sink-input-volume", str(index), *sides) is not None and done
+            return done
 
     async def set_timer(self, minutes):
         self._cancel_timer()

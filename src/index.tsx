@@ -20,6 +20,7 @@ type State = {
   asin?: string;
   volume?: number | null;
   gameVolume?: number | null;
+  leftOnly?: boolean;
 };
 
 const getState = callable<[], State>("get_state");
@@ -28,6 +29,7 @@ const skip = callable<[seconds: number], boolean>("skip");
 const chapter = callable<[which: "restart" | "next"], boolean>("chapter");
 const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
 const setVolume = callable<[percent: number, kind: "book" | "game"], boolean>("set_volume");
+const setLeftOnly = callable<[enabled: boolean], boolean>("set_left_only");
 const setTimer = callable<[minutes: number], number>("set_timer");
 
 const TIMERS = [0, 15, 30, 45, 60, 90].map((m) => ({ data: m, label: m ? `${m} minutes` : "Off" }));
@@ -114,6 +116,15 @@ function Content() {
     </PanelSectionRow>
   );
 
+  const leftOnly = (
+    <PanelSectionRow>
+      <ToggleField
+        label="Book on left speaker only" description="Headphones still get both sides."
+        checked={!!state.leftOnly} onChange={(on) => act(setLeftOnly(on))}
+      />
+    </PanelSectionRow>
+  );
+
   const game = currentGame();
   const askToggle = (
     <>
@@ -145,6 +156,7 @@ function Content() {
           <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
         </PanelSectionRow>
         {gameVolume}
+        {leftOnly}
         {state.timer > 0 && timer}
         {askToggle}
       </PanelSection>
@@ -200,6 +212,7 @@ function Content() {
         </PanelSectionRow>
       )}
       {gameVolume}
+      {leftOnly}
       {timer}
       {askToggle}
       {error && <PanelSectionRow>{error}</PanelSectionRow>}
