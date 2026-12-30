@@ -7,6 +7,8 @@ import { currentGame, installLaunchPrompt, setAskForGame, setAskOnLaunch, getPro
 import { Cover } from "./cover";
 import { FaBookOpen, FaPause, FaPlay, FaRedo, FaStepBackward, FaStepForward, FaUndo } from "react-icons/fa";
 
+type Side = "both" | "left" | "right";
+
 type State = {
   available: boolean;
   timer: number;
@@ -20,7 +22,7 @@ type State = {
   asin?: string;
   volume?: number | null;
   gameVolume?: number | null;
-  leftOnly?: boolean;
+  side?: Side;
 };
 
 const getState = callable<[], State>("get_state");
@@ -29,10 +31,16 @@ const skip = callable<[seconds: number], boolean>("skip");
 const chapter = callable<[which: "restart" | "next"], boolean>("chapter");
 const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
 const setVolume = callable<[percent: number, kind: "book" | "game"], boolean>("set_volume");
-const setLeftOnly = callable<[enabled: boolean], boolean>("set_left_only");
+const setSide = callable<[side: Side], boolean>("set_side");
 const setTimer = callable<[minutes: number], number>("set_timer");
 
 const TIMERS = [0, 15, 30, 45, 60, 90].map((m) => ({ data: m, label: m ? `${m} minutes` : "Off" }));
+
+const SIDES: { data: Side; label: string }[] = [
+  { data: "both", label: "Both" },
+  { data: "left", label: "Left only" },
+  { data: "right", label: "Right only" },
+];
 
 const clock = (total: number) => {
   const s = Math.max(0, Math.floor(total));
@@ -116,12 +124,15 @@ function Content() {
     </PanelSectionRow>
   );
 
-  const leftOnly = (
+  const speakers = (
     <PanelSectionRow>
-      <ToggleField
-        label="Book on left speaker only" description="Headphones still get both sides."
-        checked={!!state.leftOnly} onChange={(on) => act(setLeftOnly(on))}
-      />
+      <Field label="Book speakers" description="Headphones always get both sides." childrenLayout="below">
+        <Dropdown
+          rgOptions={SIDES}
+          selectedOption={state.side ?? "both"}
+          onChange={(o) => act(setSide(o.data))}
+        />
+      </Field>
     </PanelSectionRow>
   );
 
@@ -156,7 +167,7 @@ function Content() {
           <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
         </PanelSectionRow>
         {gameVolume}
-        {leftOnly}
+        {speakers}
         {state.timer > 0 && timer}
         {askToggle}
       </PanelSection>
@@ -212,7 +223,7 @@ function Content() {
         </PanelSectionRow>
       )}
       {gameVolume}
-      {leftOnly}
+      {speakers}
       {timer}
       {askToggle}
       {error && <PanelSectionRow>{error}</PanelSectionRow>}

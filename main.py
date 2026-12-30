@@ -31,6 +31,7 @@ SETTINGS = pathlib.Path(decky.DECKY_PLUGIN_SETTINGS_DIR if decky else "/tmp/unab
 START_SECONDS = 20
 MIX_SECONDS = 5
 SIDE_SECONDS = 5
+SIDES = ("both", "left", "right")
 
 
 def rewind_for(away):
@@ -133,6 +134,11 @@ async def find_streams():
         if kind:
             found[kind].append((stream["index"], max(levels_of(stream).values(), default=100)))
     return found
+
+
+def split(level, side=None):
+    """(left, right) volume for a book kept to one side, or on both."""
+    return (0 if side == "right" else level, 0 if side == "left" else level)
 
 
 async def listen(changed):
@@ -278,7 +284,7 @@ class Plugin:
     timer = None
     timer_ends = 0.0
     sider = None
-    one_sided = frozenset()  # book streams with the right side off
+    one_sided = {}  # book streams with one side off: index -> the side that plays
 
     def __init__(self):
         self.levels = asyncio.Lock()
@@ -288,7 +294,7 @@ class Plugin:
 
     async def _uninstall(self):
         # SteamOS remembers the book's levels, so don't leave it on one side.
-        await self._apply_side(False)
+        await self._apply_side("both")
 
     async def _unload(self):
         self._cancel_timer()
@@ -319,7 +325,7 @@ class Plugin:
         name, streams = await asyncio.gather(find_player(), find_streams())
         volume = {kind: max((level for _, level in found), default=None) for kind, found in streams.items()}
         missing = {"available": False, "timer": self._timer_left(), "gameVolume": volume["game"],
-                   "leftOnly": self._left_only()}
+                   "side": self._side()}
         if not name:
             return missing
         props, position = await asyncio.gather(
@@ -345,7 +351,7 @@ class Plugin:
             "asin": (str(meta.get("mpris:trackid", "")).split("/book/") + [""])[1].split("/")[0],
             "volume": volume["book"],
             "gameVolume": volume["game"],
-            "leftOnly": self._left_only(),
+            "side": self._side(),
             "timer": self._timer_left(),
         }
 
@@ -505,19 +511,31 @@ class Plugin:
 
     async def _set_level(self, index, level):
         async with self.levels:
-            sides = [f"{level}%", "0%"] if index in self.one_sided else [f"{level}%"]
+            side = self.one_sided.get(index)
+            sides = [f"{one}%" for one in split(level, side)] if side else [f"{level}%"]
             return await run("pactl", "set-sink-input-volume", str(index), *sides) is not None
 
-    def _left_only(self):
-        return bool(settings().get("left_only"))
+    def _side(self):
+        saved = settings()
+        side = saved.get("side", "left" if saved.get("left_only") else "both")  # left_only: v0.6.0
+        return side if side in SIDES else "both"
 
-    async def set_left_only(self, enabled):
-        save_settings(left_only=bool(enabled))
+    def _uneven(self):
+        saved = settings()
+        return bool(saved.get("uneven", "left_only" in saved))
+
+    async def set_side(self, side):
+        """Which built-in speaker plays the book: "both", "left" or "right"."""
+        if side not in SIDES:
+            return False
+        # SteamOS starts the next book at the last one's levels, so going back to
+        # both sides isn't done until a book has been put right.
+        save_settings(side=side, uneven=side != "both" or self._uneven())
         self._watch_side()
-        return await self._apply_side(bool(enabled))
+        return await self._apply_side(side)
 
     def _watch_side(self):
-        if self._left_only() and (self.sider is None or self.sider.done()):
+        if (self._side() != "both" or self._uneven()) and (self.sider is None or self.sider.done()):
             self.sider = asyncio.create_task(self._keep_side())
 
     async def _keep_side(self):
@@ -525,12 +543,12 @@ class Plugin:
         changed = asyncio.Event()
         listener = None
         try:
-            while self._left_only():
+            while (side := self._side()) != "both" or self._uneven():
                 if listener is None or listener.done():
                     listener = asyncio.create_task(listen(changed))
                 changed.clear()
                 try:
-                    await self._apply_side(True)
+                    await self._apply_side(side)
                 except Exception:
                     log.exception("Could not set the book's side")
                 try:
@@ -542,21 +560,22 @@ class Plugin:
             if listener:
                 listener.cancel()
 
-    async def _apply_side(self, left_only):
-        """Turn the book's right side off on the speakers, and back on elsewhere."""
+    async def _apply_side(self, side):
+        """Keep the book to one side on the speakers, and on both elsewhere."""
         async with self.levels:
             books = {stream["index"]: stream for stream in await list_audio("sink-inputs")
                      if kind_of(stream) == "book" and list(levels_of(stream)) == ["front-left", "front-right"]}
-            speakers = await speaker_sinks() if books and left_only else set()
-            self.one_sided = frozenset(index for index, stream in books.items() if stream.get("sink") in speakers)
+            speakers = await speaker_sinks() if books and side != "both" else set()
+            self.one_sided = {index: side for index, stream in books.items() if stream.get("sink") in speakers}
             done = True
             for index, stream in books.items():
                 left, right = levels_of(stream).values()
-                level = max(left, right)
-                want = (level, 0 if index in self.one_sided else level)
+                want = split(max(left, right), self.one_sided.get(index))
                 if (left, right) != want:
                     sides = [f"{side}%" for side in want]
                     done = await run("pactl", "set-sink-input-volume", str(index), *sides) is not None and done
+            if books and done and side == "both" and self._uneven():
+                save_settings(uneven=False)
             return done
 
     async def set_timer(self, minutes):

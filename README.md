@@ -2,8 +2,9 @@
 
 Decky plugin: Quick Access controls for the [Unabridged](https://github.com/hk-vk/unabridged)
 audiobook app while a game is running. Play/pause, 30-second skips, chapter seeking, separate book
-and game volumes, and a sleep timer. It can also keep the book on the left speaker, for a Deck with
-a bad right one; headphones still get both sides.
+and game volumes, and a sleep timer. It can also keep the book on the left or
+right speaker, for a Deck with a bad one; headphones still get both sides.
+Before uninstalling, set it back to both while a book is open, or SteamOS may keep the old setting.
 
 When a game starts it asks whether to play a book, listing unfinished ones by least time left,
 then unstarted ones, with the last one played on top. A book picked there pauses when the game closes.

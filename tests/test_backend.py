@@ -180,7 +180,7 @@ class WithoutPlayer(Isolated):
 
     async def test_absent(self):
         plugin = main.Plugin()
-        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None, "leftOnly": False})
+        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None, "side": "both"})
         self.assertFalse(await plugin.control("toggle"))
         self.assertFalse(await plugin.skip(30))
 
@@ -204,7 +204,7 @@ class WithoutPlayer(Isolated):
         sets = [c[2:] for c in calls if c[1] == "set-sink-input-volume"]
         self.assertEqual(sets, [("9", "100%"), ("4", "40%"), ("5", "40%")])
 
-    async def test_left_speaker_only(self):
+    async def test_one_speaker_only(self):
         def stream(index, binary, sink):
             return {"index": index, "sink": sink, "properties": {"application.process.binary": binary},
                     "volume": {side: {"value_percent": "65%"} for side in ("front-left", "front-right")}}
@@ -225,20 +225,57 @@ class WithoutPlayer(Isolated):
 
         plugin = main.Plugin()
         with mock.patch.object(main, "run", fake), mock.patch.object(plugin, "_watch_side"):
-            self.assertTrue(await plugin.set_left_only(True))
+            self.assertTrue(await plugin.set_side("left"))
             self.assertEqual((levels(9), levels(4)), ([65, 0], [65, 65]))
             await plugin.set_volume(80)
             self.assertEqual(levels(9), [80, 0])
             streams[1]["sink"] = 2  # headphones plugged in
-            await plugin._apply_side(True)
+            await plugin._apply_side("left")
             self.assertEqual(levels(9), [80, 80])
             streams[1]["sink"] = 1
-            await plugin._apply_side(True)
+            await plugin._apply_side("left")
             self.assertEqual(levels(9), [80, 0])
-            await plugin.set_left_only(False)
+            await plugin.set_side("both")
             self.assertEqual(levels(9), [80, 80])
             await plugin.set_volume(50)
             self.assertEqual(levels(9), [50, 50])
+            await plugin.set_side("right")
+            self.assertEqual((levels(9), levels(4)), ([0, 50], [65, 65]))
+            await plugin.set_volume(70)
+            self.assertEqual(levels(9), [0, 70])
+            await plugin.set_side("left")  # straight across
+            self.assertEqual(levels(9), [70, 0])
+            self.assertFalse(await plugin.set_side("up"))
+
+    async def test_back_to_both_waits_for_a_book(self):
+        plugin, streams = main.Plugin(), []
+
+        async def fake(*command):
+            if command[1] == "set-sink-input-volume":
+                for side, level in zip(streams[0]["volume"].values(), command[3:]):
+                    side["value_percent"] = level
+                return ""
+            return json.dumps(streams if command[-1] == "sink-inputs" else [])
+
+        with mock.patch.object(main, "run", fake), mock.patch.object(main, "listen", mock.AsyncMock()), \
+                mock.patch.object(main, "SIDE_SECONDS", 0.02):
+            await plugin.set_side("right")
+            await plugin.set_side("both")  # no book open
+            await asyncio.sleep(0.05)
+            self.assertTrue(plugin._uneven())
+            streams.append({"index": 9, "sink": 1, "properties": {"application.name": "unabridged"},
+                            "volume": {"front-left": {"value_percent": "0%"}, "front-right": {"value_percent": "60%"}}})
+            await asyncio.wait_for(plugin.sider, 2)
+        self.assertEqual(list(main.levels_of(streams[0]).values()), [60, 60])
+        self.assertFalse(plugin._uneven())
+
+    async def test_side_carries_over_from_the_old_toggle(self):
+        plugin = main.Plugin()
+        self.assertEqual(plugin._side(), "both")
+        main.save_settings(left_only=True)
+        self.assertEqual(plugin._side(), "left")
+        main.save_settings(side="both")
+        self.assertEqual(plugin._side(), "both")
 
 
 class Books(unittest.TestCase):
