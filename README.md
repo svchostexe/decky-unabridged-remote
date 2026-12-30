@@ -12,8 +12,8 @@ You can turn the question off for one game. Each game remembers its own book and
 resuming after a break goes back 10 seconds, or 30 after an hour. Starting a chosen book needs Unabridged built with
 `patches/unabridged-open-book.patch` (against commit b2aa3a0, built by `patches/build.sh`); the rest works with the stock app.
 
-It holds no Audible login. Its only network use is showing public cover images from Amazon that
-Unabridged has not saved yet. It talks to Unabridged over MPRIS
+It holds no Audible login. Its only network uses are public cover images from Amazon that
+Unabridged has not saved yet, and the audio decoder from Valve (see Setup). It talks to Unabridged over MPRIS
 (`busctl`) and sets its volume with `pactl`. The volume slider shows only while a book plays.
 
 ## Setup
@@ -34,23 +34,19 @@ Tested on one Steam Deck, SteamOS 3.10.3.
 
        tar -xzf ~/Downloads/unabridged-remote-app.tar.gz -C ~/.local
 
-3. **Add the AAC decoder.** Unabridged needs one and SteamOS has none. On the Deck, without root:
-
-       cd "$(mktemp -d)" && curl -fO "$(pacman -Sp gst-libav | tail -n1)"
-       mkdir -p ~/.local/unabridged-remote.app/lib/gstreamer-1.0
-       bsdtar -xf gst-libav-*.pkg.tar.zst -C ~/.local/unabridged-remote.app/lib/gstreamer-1.0 --strip-components 3 usr/lib/gstreamer-1.0/libgstlibav.so
-
-   Repeat this if a SteamOS update changes GStreamer and books stop playing.
-
-   Books over about 42 hours also need `patches/long-books.py`: copy it to the Deck and run
-   `python3 long-books.py`. GStreamer refuses books that long; the script gives the app its own copy of
-   SteamOS's MP4 plugin with a higher limit. Repeat it after such an update too.
-
-4. **Sign in.** In Desktop Mode, add `~/.local/unabridged-remote.app/bin/unabridged-run` to Steam as a
+3. **Sign in.** In Desktop Mode, add `~/.local/unabridged-remote.app/bin/unabridged-run` to Steam as a
    non-Steam game named "Unabridged", open it and sign in to Audible. Keep "Unabridged" in the name, so
    the plugin knows not to ask about a book when you open it.
-5. **Install the plugin:** Decky > Settings > Developer > Install Plugin from ZIP, with
+4. **Install the plugin:** Decky > Settings > Developer > Install Plugin from ZIP, with
    `unabridged-remote.zip` from this repo's releases.
+
+The plugin sets up the rest each time it starts, without root and only inside the app's own folder, so
+it also recovers after a SteamOS update:
+
+- **AAC decoder.** SteamOS has none. The plugin downloads `gst-libav` from Valve's package repo and
+  checks it against the checksum that comes with SteamOS. If that fails, the panel says so and offers a retry.
+- **Books over about 42 hours.** SteamOS's GStreamer refuses them. The plugin gives the app a copy of
+  its MP4 plugin with the limit raised to about 108 hours.
 
 If a game won't launch, turn off "Ask when a game starts" in the plugin's panel.
 

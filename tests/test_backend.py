@@ -180,7 +180,7 @@ class WithoutPlayer(Isolated):
 
     async def test_absent(self):
         plugin = main.Plugin()
-        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None, "side": "both"})
+        self.assertEqual(await plugin.get_state(), {"available": False, "timer": 0, "gameVolume": None, "side": "both", "problem": ""})
         self.assertFalse(await plugin.control("toggle"))
         self.assertFalse(await plugin.skip(30))
 
@@ -276,6 +276,55 @@ class WithoutPlayer(Isolated):
         self.assertEqual(plugin._side(), "left")
         main.save_settings(side="both")
         self.assertEqual(plugin._side(), "both")
+
+
+class SetUp(Isolated):
+    LIMIT = b"..\x3d\xff\xff\x63\x00\x0f\x87..\x81\xfe\xff\xff\x63\x00\x0f\x87.."
+
+    def test_long_books(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            source, target = folder / "system.so", folder / "app" / main.MP4.name
+            source.write_bytes(self.LIMIT)
+            self.assertTrue(main.allow_long_books(source, target.parent))
+            self.assertEqual(target.read_bytes(), self.LIMIT.replace(b"\xff\xff\x63", b"\xff\xff\xff"))
+            before = target.stat().st_mtime_ns
+            self.assertTrue(main.allow_long_books(source, target.parent))
+            self.assertEqual(target.stat().st_mtime_ns, before)  # already right
+            source.write_bytes(b"new" + self.LIMIT)  # a SteamOS update
+            self.assertTrue(main.allow_long_books(source, target.parent))
+            self.assertTrue(target.read_bytes().startswith(b"new"))
+            source.write_bytes(b"unknown")
+            self.assertFalse(main.allow_long_books(source, target.parent))
+            self.assertFalse(target.exists())
+
+    async def fetch(self, folder, checksum):
+        async def fake(*command, **_):
+            if command[0] == "pacman":
+                return "extra gst-libav-1-1 https://valve/gst-libav.pkg\n"
+            if command[0] == "pacman-conf":
+                return "/db/\n"
+            if command[0] == "curl":
+                pathlib.Path(command[command.index("-o") + 1]).write_bytes(b"package")
+            if command[:2] == ("bsdtar", "-xOf"):
+                return f"%SHA256SUM%\n{checksum}\n\n"
+            if command[:2] == ("bsdtar", "-xf"):
+                found = pathlib.Path(command[4]) / command[5]
+                found.parent.mkdir(parents=True)
+                found.write_bytes(b"decoder")
+            return ""
+
+        with mock.patch.object(main, "run", fake), mock.patch.object(main, "CODECS", folder):
+            return await main.fetch_decoder()
+
+    async def test_decoder_needs_the_right_checksum(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = pathlib.Path(folder) / main.DECODER
+            self.assertIn("checksum is wrong", await self.fetch(target.parent, "0" * 64))
+            self.assertIn("checksum is missing", await self.fetch(target.parent, ""))
+            self.assertFalse(target.exists())
+            self.assertEqual(await self.fetch(target.parent, main.hashlib.sha256(b"package").hexdigest()), "")
+            self.assertEqual(target.read_bytes(), b"decoder")
 
 
 class Books(unittest.TestCase):

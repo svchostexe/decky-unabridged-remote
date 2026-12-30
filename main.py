@@ -1,10 +1,13 @@
 """Decky backend: drives Unabridged over MPRIS, and its volume through pactl."""
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
+import tempfile
 import time
 
 try:
@@ -25,6 +28,12 @@ NOT_GAMES = {"steam", "steamwebhelper", "gamescope", "sd_dummy", "speech-dispatc
 SCHEME = "unabridged"  # OpenUri support comes from patches/unabridged-open-book.patch
 HOME = pathlib.Path(getattr(decky, "DECKY_USER_HOME", "") or pathlib.Path.home()) if decky else pathlib.Path.home()
 APP = HOME / ".local/unabridged-remote.app/bin/unabridged-run"  # our patched build
+CODECS = APP.parent.parent / "lib/gstreamer-1.0"  # unabridged-run adds it to GStreamer's
+DECODER = "libgstlibav.so"
+MP4 = pathlib.Path("/usr/lib/gstreamer-1.0/libgstisomp4.so")
+# GStreamer's MP4 reader refuses a track of more than 6,553,600 audio frames, about
+# 42 hours: cmp $0x63ffff, <register>; ja <too big>
+FRAME_LIMIT = re.compile(rb"(\x3d|\x81[\xf8-\xff])\xff\xff\x63\x00(?=\x0f\x87)")
 DATA = HOME / ".local/share/Better Audible"  # Unabridged's own folder name
 COVERS = HOME / ".cache/Better Audible/Covers"
 SETTINGS = pathlib.Path(decky.DECKY_PLUGIN_SETTINGS_DIR if decky else "/tmp/unabridged-remote") / "settings.json"
@@ -52,18 +61,18 @@ def child_env():
     return env
 
 
-async def run(*command):
+async def run(*command, timeout=4, **extra):
     """Run a command; return its stdout, or None if it failed or hung."""
     try:
         process = await asyncio.create_subprocess_exec(
-            *command, env=child_env(),
+            *command, env=child_env() | extra,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     except OSError as error:
         log.warning("%s: %s", command[0], error)
         return None
     try:
-        out, err = await asyncio.wait_for(process.communicate(), 4)
+        out, err = await asyncio.wait_for(process.communicate(), timeout)
     except asyncio.TimeoutError:
         process.kill()
         await process.wait()
@@ -235,6 +244,72 @@ def cover(asin, data=None, covers=None):
     return ""
 
 
+def put(target, data):
+    """Write a plugin file whole, so the app never loads half of one."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fresh = target.with_suffix(".new")
+    fresh.write_bytes(data)
+    fresh.chmod(0o755)
+    fresh.replace(target)
+
+
+def allow_long_books(source=None, folder=None):
+    """Give the app a copy of SteamOS's MP4 plugin that takes books up to about 108 hours."""
+    target = (folder or CODECS) / MP4.name
+    try:
+        original = (source or MP4).read_bytes()
+    except OSError:
+        return False
+    raised, places = FRAME_LIMIT.subn(lambda found: found[1] + b"\xff\xff\xff\x00", original)
+    if places != 2:
+        # A GStreamer we don't know: better its own plugin than an old copy.
+        target.unlink(missing_ok=True)
+        log.warning("Books over 42 hours may not play: found the frame limit in %d places, not 2", places)
+        return False
+    if not target.exists() or target.read_bytes() != raised:
+        put(target, raised)
+        log.info("Raised the book length limit")
+    return True
+
+
+async def has_decoder(folder):
+    """Whether this GStreamer can decode a book, with the plugins in `folder`."""
+    with tempfile.TemporaryDirectory() as scratch:
+        return await run("gst-inspect-1.0", "avdec_aac", timeout=30,
+                         GST_PLUGIN_PATH_1_0=str(folder), GST_REGISTRY=f"{scratch}/registry") is not None
+
+
+async def fetch_decoder():
+    """Install the AAC decoder that matches SteamOS's GStreamer. Returns "" or what went wrong."""
+    listed = await run("pacman", "-Sp", "--print-format", "%r %n-%v %l", "gst-libav", timeout=15)
+    rows = [line.split(" ") for line in (listed or "").splitlines()]
+    row = next((r for r in rows if len(r) == 3 and r[1].startswith("gst-libav-") and r[2].startswith("https://")), None)
+    if not row:
+        return "SteamOS doesn't list the audio decoder books need."
+    repo, package, url = row
+    # The checksum comes with SteamOS, not with the download.
+    where = (await run("pacman-conf", "DBPath") or "").strip()
+    about = await run("bsdtar", "-xOf", f"{where}/sync/{repo}.db", f"{package}/desc", timeout=15)
+    checksum = re.search(r"%SHA256SUM%\n([0-9a-f]{64})\n", about or "")
+    if not checksum:
+        return "The audio decoder's checksum is missing, so it wasn't installed."
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = pathlib.Path(scratch)
+        archive = scratch / "package"
+        if await run("curl", "-fsSL", "--proto", "=https", "--max-time", "60", "-o", str(archive), url, timeout=65) is None:
+            return "The audio decoder books need couldn't be downloaded."
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != checksum[1]:
+            return "The audio decoder's checksum is wrong, so it wasn't installed."
+        inside = f"usr/lib/gstreamer-1.0/{DECODER}"
+        await run("bsdtar", "-xf", str(archive), "-C", str(scratch), inside, timeout=15)
+        found = scratch / inside
+        if not found.is_file() or not await has_decoder(found.parent):
+            return "The audio decoder doesn't work with this version of SteamOS."
+        put(CODECS / DECODER, found.read_bytes())
+    log.info("Installed the AAC decoder from %s", package)
+    return ""
+
+
 def display_env():
     """The display Steam uses; Decky's own service has none."""
     wanted = ("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
@@ -284,13 +359,32 @@ class Plugin:
     timer = None
     timer_ends = 0.0
     sider = None
+    fixer = None
+    problem = ""  # why books can't play
     one_sided = {}  # book streams with one side off: index -> the side that plays
 
     def __init__(self):
         self.levels = asyncio.Lock()
+        self.fixing = asyncio.Lock()
 
     async def _main(self):
         self._watch_side()
+        self.fixer = asyncio.create_task(self.set_up())
+
+    async def set_up(self):
+        """Put right what SteamOS lacks, or what its last update broke."""
+        async with self.fixing:
+            if not APP.exists():
+                return True
+            try:
+                await asyncio.to_thread(allow_long_books)
+                self.problem = "" if await has_decoder(CODECS) else await fetch_decoder()
+            except Exception:
+                log.exception("Could not set up the audio plugins")
+                self.problem = "The audio decoder couldn't be set up."
+            if self.problem:
+                log.warning("%s", self.problem)
+            return not self.problem
 
     async def _uninstall(self):
         # SteamOS remembers the book's levels, so don't leave it on one side.
@@ -299,7 +393,7 @@ class Plugin:
     async def _unload(self):
         self._cancel_timer()
         self._note_stopped()
-        for task in (self.mixer, self.rewinder, self.sider):
+        for task in (self.mixer, self.rewinder, self.sider, self.fixer):
             if task:
                 task.cancel()
 
@@ -325,7 +419,7 @@ class Plugin:
         name, streams = await asyncio.gather(find_player(), find_streams())
         volume = {kind: max((level for _, level in found), default=None) for kind, found in streams.items()}
         missing = {"available": False, "timer": self._timer_left(), "gameVolume": volume["game"],
-                   "side": self._side()}
+                   "side": self._side(), "problem": self.problem}
         if not name:
             return missing
         props, position = await asyncio.gather(
@@ -352,6 +446,7 @@ class Plugin:
             "volume": volume["book"],
             "gameVolume": volume["game"],
             "side": self._side(),
+            "problem": self.problem,
             "timer": self._timer_left(),
         }
 

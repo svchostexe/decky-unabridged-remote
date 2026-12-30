@@ -23,6 +23,7 @@ type State = {
   volume?: number | null;
   gameVolume?: number | null;
   side?: Side;
+  problem?: string;
 };
 
 const getState = callable<[], State>("get_state");
@@ -32,6 +33,7 @@ const chapter = callable<[which: "restart" | "next"], boolean>("chapter");
 const seekTo = callable<[track: string, seconds: number], boolean>("seek_to");
 const setVolume = callable<[percent: number, kind: "book" | "game"], boolean>("set_volume");
 const setSide = callable<[side: Side], boolean>("set_side");
+const setUp = callable<[], boolean>("set_up");
 const setTimer = callable<[minutes: number], number>("set_timer");
 
 const TIMERS = [0, 15, 30, 45, 60, 90].map((m) => ({ data: m, label: m ? `${m} minutes` : "Off" }));
@@ -53,6 +55,7 @@ const clock = (total: number) => {
 function Content() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
+  const [fixing, setFixing] = useState(false);
   const [ask, setAsk] = useState(true);
   const [quiet, setQuiet] = useState<string[]>([]);
   // A slider being dragged keeps its own value until the change is sent.
@@ -136,6 +139,27 @@ function Content() {
     </PanelSectionRow>
   );
 
+  const problem = state.problem && (
+    <PanelSectionRow>
+      <ButtonItem
+        layout="below" label={state.problem} description="Books can't play without it. This needs the internet."
+        disabled={fixing}
+        onClick={async () => {
+          setFixing(true);
+          try {
+            await setUp();
+          } catch (e) {
+            if (alive.current) setError(String(e));
+          }
+          await refresh();
+          if (alive.current) setFixing(false);
+        }}
+      >
+        {fixing ? "Working…" : "Try again"}
+      </ButtonItem>
+    </PanelSectionRow>
+  );
+
   const game = currentGame();
   const askToggle = (
     <>
@@ -162,6 +186,7 @@ function Content() {
   if (!state.available)
     return (
       <PanelSection title="No book playing">
+        {problem}
         <PanelSectionRow>Open Unabridged from your library and start a book, then launch your game.</PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={refresh}>Check again</ButtonItem>
@@ -179,6 +204,7 @@ function Content() {
 
   return (
     <PanelSection title={state.book || "Unabridged"}>
+      {problem}
       <PanelSectionRow>
         <div style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0" }}>
           <Cover asin={state.asin ?? ""} size={72} />
