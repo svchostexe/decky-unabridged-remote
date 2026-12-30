@@ -42,6 +42,10 @@ Tested on one Steam Deck, SteamOS 3.10.3.
 
    Repeat this if a SteamOS update changes GStreamer and books stop playing.
 
+   Books over about 42 hours also need `patches/long-books.py`: copy it to the Deck and run
+   `python3 long-books.py`. GStreamer refuses books that long; the script gives the app its own copy of
+   SteamOS's MP4 plugin with a higher limit. Repeat it after such an update too.
+
 4. **Sign in.** In Desktop Mode, add `~/.local/unabridged-remote.app/bin/unabridged-run` to Steam as a
    non-Steam game named "Unabridged", open it and sign in to Audible. Keep "Unabridged" in the name, so
    the plugin knows not to ask about a book when you open it.
